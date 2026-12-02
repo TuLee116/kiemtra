@@ -150,6 +150,42 @@ const server = createServer(async (req, res) => {
   }
 });
 
+/**
+ * One-time owner bootstrap: when ADMIN_BOOTSTRAP_USERNAME and ADMIN_BOOTSTRAP_PASSWORD are set,
+ * create the owner account, or rename/reset the existing first owner. Remove both variables afterwards.
+ */
+async function bootstrapOwner() {
+  const username = process.env.ADMIN_BOOTSTRAP_USERNAME?.trim().toLowerCase();
+  const password = process.env.ADMIN_BOOTSTRAP_PASSWORD;
+  if (!username || !password) return;
+  if (!/^[a-z0-9][a-z0-9._-]{2,63}$/.test(username) || password.length < 12 || password.length > 200) {
+    console.error('[bootstrap] ADMIN_BOOTSTRAP_USERNAME/PASSWORD invalid (username 3-64 [a-z0-9._-], password 12-200 chars).');
+    return;
+  }
+  const { prisma } = await import('../api/_lib/prisma-db.js');
+  const { hashAdminPassword } = await import('../api/_lib/admin-password.js');
+  try {
+    const hash = await hashAdminPassword(password);
+    const [owner] = await prisma.$queryRaw<{ id: string }[]>`
+      select id from admin_accounts where role = 'owner' order by created_at limit 1`;
+    if (owner) {
+      await prisma.$executeRaw`delete from admin_accounts where username = ${username} and id <> ${owner.id}::uuid and role <> 'owner'`;
+      await prisma.$executeRaw`
+        update admin_accounts set username = ${username}, password_hash = ${hash},
+          credential_version = credential_version + 1, active = true
+        where id = ${owner.id}::uuid`;
+      console.log(`[bootstrap] Owner account reset: ${username}. Remove ADMIN_BOOTSTRAP_* variables now.`);
+    } else {
+      await prisma.$executeRaw`
+        insert into admin_accounts(username, password_hash, role) values (${username}, ${hash}, 'owner')`;
+      console.log(`[bootstrap] Owner account created: ${username}. Remove ADMIN_BOOTSTRAP_* variables now.`);
+    }
+  } catch (error) {
+    console.error('[bootstrap] Failed:', (error as Error)?.message);
+  }
+}
+await bootstrapOwner();
+
 server.requestTimeout = 0; // SSE stream keeps connections open
 server.keepAliveTimeout = 65_000;
 server.listen(PORT, '0.0.0.0', () => console.log(`Server listening on :${PORT}`));

@@ -14,8 +14,7 @@
 4. Vào **Settings → Networking → Generate Domain**, sau đó cập nhật lại `APP_ORIGIN` cho đúng domain vừa tạo.
 5. Railway tự đọc `railway.json`:
    - Build: `npm run build`
-   - Trước mỗi lần deploy: `npm run railway:migrate`. Lệnh này chạy `prisma migrate deploy` rồi kiểm tra DB đã đủ bảng và hàm.
-   - Start: `npm start`
+   - Start: `npm start` — tự chạy `prisma migrate deploy` (an toàn khi chạy lại) rồi mới mở server.
    - Healthcheck: `/healthz`
 6. Tạo tài khoản quản trị đầu tiên một lần, trên máy có Railway CLI:
    ```

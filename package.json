@@ -10,7 +10,7 @@
     "db:verify": "node scripts/verify-prisma-postgres.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "start": "tsx server/index.ts",
+    "start": "prisma migrate deploy && tsx server/index.ts",
     "railway:migrate": "prisma migrate deploy && node scripts/verify-prisma-postgres.mjs"
   },
   "dependencies": {

@@ -1,0 +1,14 @@
+node_modules
+dist
+.env*
+!.env.example
+*.dump
+*.backup
+.vercel
+loadtest/codes.json
+loadtest/participants.local.txt
+
+.vercel
+
+.vercel
+.env*

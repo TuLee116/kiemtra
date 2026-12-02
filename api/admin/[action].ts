@@ -35,6 +35,8 @@ const SettingsIn = z.object({
   passingScore: z.number().min(0).max(1_000_000).multipleOf(0.01),
   showScore: z.boolean(),
   displayMode: z.enum(['paged', 'all']),
+  leaveGraceSeconds: z.number().int().min(0, 'Thời gian cho phép rời màn hình từ 0 đến 300 giây.').max(300, 'Thời gian cho phép rời màn hình từ 0 đến 300 giây.'),
+  leaveMaxWarnings: z.number().int().min(0, 'Số lần cảnh báo từ 0 đến 20.').max(20, 'Số lần cảnh báo từ 0 đến 20.'),
   fixedFormsEnabled: z.boolean(),
   formPlan: FormPlan,
   active: z.boolean(),
@@ -51,7 +53,7 @@ type SettingsRow = {
   question_count: number; mc_question_count: number; essay_question_count: number;
   mc_points_per_question: number; essay_points_per_question: number; passing_score: number;
   passing_percentage: number; show_score: boolean; active: boolean;
-  display_mode?: 'paged' | 'all'; fixed_forms_enabled: boolean; form_plan: z.infer<typeof FormPlan>;
+  display_mode?: 'paged' | 'all'; leave_grace_seconds?: number; leave_max_warnings?: number; fixed_forms_enabled: boolean; form_plan: z.infer<typeof FormPlan>;
 };
 const toLocal = (iso: string) => new Date(Date.parse(iso) + 7 * 3600_000).toISOString().slice(0, 16);
 const settingsOut = (s: SettingsRow) => ({
@@ -61,6 +63,7 @@ const settingsOut = (s: SettingsRow) => ({
   essayPointsPerQuestion: s.essay_points_per_question,
   passingScore: s.passing_score,
   showScore: s.show_score, displayMode: s.display_mode ?? 'paged',
+  leaveGraceSeconds: s.leave_grace_seconds ?? 15, leaveMaxWarnings: s.leave_max_warnings ?? 3,
   fixedFormsEnabled: s.fixed_forms_enabled, formPlan: s.form_plan, active: s.active,
 });
 const loadFormInventory = () => prisma.$queryRaw<{ formNo: number; multipleChoiceCount: number; essayCount: number }[]>`
@@ -625,6 +628,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           + d.essayCount * d.essayPointsPerQuestion
         ) * 100)),
         show_score: d.showScore, display_mode: d.displayMode,
+        leave_grace_seconds: d.leaveGraceSeconds, leave_max_warnings: d.leaveMaxWarnings,
         fixed_forms_enabled: d.fixedFormsEnabled, form_plan: d.formPlan, active: d.active,
         updated_at: new Date().toISOString(),
       }).eq('id', 1).select('*').single();

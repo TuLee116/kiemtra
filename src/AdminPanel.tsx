@@ -29,7 +29,8 @@ type Settings = {
   title: string; openingAt: string; closingAt: string; durationMinutes: number;
   multipleChoiceCount: number; essayCount: number;
   mcPointsPerQuestion: number; essayPointsPerQuestion: number; passingScore: number; showScore: boolean;
-  displayMode: 'paged' | 'all'; fixedFormsEnabled: boolean; active: boolean;
+  displayMode: 'paged' | 'all'; leaveGraceSeconds: number; leaveMaxWarnings: number;
+  fixedFormsEnabled: boolean; active: boolean;
   formPlan: PlannedForm[];
 };
 type SettingsEditor = Settings & {
@@ -110,7 +111,9 @@ function SettingsForm({ run }: { run: Run }) {
   const totalQuestionCount = s.multipleChoiceCount + s.essayCount;
   const maximumScore = s.multipleChoiceCount * s.mcPointsPerQuestion
     + s.essayCount * s.essayPointsPerQuestion;
-  const questionCountIsValid = totalQuestionCount >= 1 && totalQuestionCount <= 1000
+  const leaveIsValid = Number.isInteger(s.leaveGraceSeconds) && s.leaveGraceSeconds >= 0 && s.leaveGraceSeconds <= 300
+    && Number.isInteger(s.leaveMaxWarnings) && s.leaveMaxWarnings >= 0 && s.leaveMaxWarnings <= 20;
+  const questionCountIsValid = leaveIsValid && totalQuestionCount >= 1 && totalQuestionCount <= 1000
     && s.mcPointsPerQuestion > 0 && s.essayPointsPerQuestion > 0
     && s.passingScore >= 0 && s.passingScore <= maximumScore;
   const readyForms = s.availableForms.filter((form) => form.multipleChoiceCount === s.multipleChoiceCount && form.essayCount === s.essayCount);
@@ -215,6 +218,22 @@ function SettingsForm({ run }: { run: Run }) {
             {!planIsValid && <p className="text-sm text-amber-800">Chọn ít nhất một mã có đúng số câu theo cấu hình.</p>}
           </div>
         )}
+      </Card>
+
+      <Card id="cfg-leave" title="Chống rời màn hình khi thi" desc="Áp dụng cho thí sinh bắt đầu hoặc tải lại trang thi sau khi lưu. Rời dưới 1 giây (chớp tắt) không tính.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Thời gian cho phép rời màn hình mỗi lần (giây)" hint="0 = rời là nộp bài ngay. Khuyên dùng 15 giây.">
+            <input type="number" min={0} max={300} className={inputCls} value={s.leaveGraceSeconds} onChange={(e) => set('leaveGraceSeconds', Math.round(Number(e.target.value)))} />
+          </Field>
+          <Field label="Số lần cảnh báo tối đa" hint="Rời màn hình lần tiếp theo sau khi hết số lần này sẽ tự động nộp bài. 0 = không cảnh báo.">
+            <input type="number" min={0} max={20} className={inputCls} value={s.leaveMaxWarnings} onChange={(e) => set('leaveMaxWarnings', Math.round(Number(e.target.value)))} />
+          </Field>
+        </div>
+        <p className="mt-3 text-sm text-slate-600">
+          {s.leaveGraceSeconds <= 0 || s.leaveMaxWarnings <= 0
+            ? 'Hiện tại: thí sinh rời khỏi trang thi là bị nộp bài ngay (chế độ nghiêm ngặt).'
+            : `Hiện tại: rời ≤ ${s.leaveGraceSeconds} giây chỉ bị cảnh báo; lần rời thứ ${s.leaveMaxWarnings + 1} hoặc rời quá ${s.leaveGraceSeconds} giây sẽ tự động nộp bài.`}
+        </p>
       </Card>
 
       <Card id="cfg-access" title="Truy cập và kết quả">

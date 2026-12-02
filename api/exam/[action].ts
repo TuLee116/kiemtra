@@ -19,6 +19,7 @@ const Answer = z.object({
 const AnswersBatch = z.object({
   answers: z.array(Answer).min(1).max(5),
 }).refine((v) => new Set(v.answers.map((answer) => answer.questionId)).size === v.answers.length);
+const Leave = z.object({ durationMs: z.number().int().min(0).max(86_400_000) });
 const Submit = z.object({ reason: z.enum(['manual', 'tab_switch', 'deadline', 'admin_close']) });
 const ERR: Record<string, [number, string]> = {
   not_open: [403, 'Kỳ thi chưa mở.'], closed: [403, 'Kỳ thi đã đóng.'],
@@ -51,7 +52,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (action === 'info' && req.method === 'GET') {
       const [{ data: s, error }, { data: projects, error: projectsError }] = await Promise.all([
         sb.from('exam_settings')
-          .select('title,logo_url,opening_at,closing_at,duration_minutes,mc_question_count,essay_question_count,mc_points_per_question,essay_points_per_question,passing_score,active')
+          .select('title,logo_url,opening_at,closing_at,duration_minutes,mc_question_count,essay_question_count,mc_points_per_question,essay_points_per_question,passing_score,active,leave_grace_seconds,leave_max_warnings')
           .eq('id', 1).single(),
         sb.from('exam_projects').select('id,name').eq('active', true).order('name'),
       ]);
@@ -61,6 +62,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         durationMinutes: s.duration_minutes, multipleChoiceCount: s.mc_question_count, essayCount: s.essay_question_count,
         mcPointsPerQuestion: s.mc_points_per_question, essayPointsPerQuestion: s.essay_points_per_question,
         passingScore: s.passing_score,
+        leaveGraceSeconds: s.leave_grace_seconds ?? 15, leaveMaxWarnings: s.leave_max_warnings ?? 3,
         projects, active: s.active, serverNow: new Date().toISOString(),
         hasAttemptCookie: !!cookie(req, 'attempt') });
     }
@@ -176,16 +178,26 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     if (action === 'state' && req.method === 'GET') {
-      const [stateResult, settingsResult] = await Promise.all([
+      const [stateResult, settingsResult, leaveResult] = await Promise.all([
         sb.rpc('attempt_state', { p_attempt: id }),
-        sb.from('exam_settings').select('display_mode').eq('id', 1).single(),
+        sb.from('exam_settings').select('display_mode,leave_grace_seconds,leave_max_warnings').eq('id', 1).single(),
+        sb.from('exam_events').select('id', { count: 'exact', head: true }).eq('attempt_id', id).eq('event_type', 'focus_leave'),
       ]);
       const { data, error } = stateResult;
       if (error) throw error;
       const state = data ? { ...data, attemptId: id } : data;
       if (data?.status === 'in_progress') {
         if (settingsResult.error) throw settingsResult.error;
-        return res.json({ ...state, displayMode: settingsResult.data.display_mode === 'all' ? 'all' : 'paged' });
+        if (leaveResult.error) throw leaveResult.error;
+        return res.json({
+          ...state,
+          displayMode: settingsResult.data.display_mode === 'all' ? 'all' : 'paged',
+          leavePolicy: {
+            graceSeconds: settingsResult.data.leave_grace_seconds ?? 15,
+            maxWarnings: settingsResult.data.leave_max_warnings ?? 3,
+            count: leaveResult.count ?? 0,
+          },
+        });
       }
       return res.json(state);
     }
@@ -220,6 +232,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (data === 'ok') return res.json({ ok: true });
       if (data === 'invalid') return res.status(400).json({ error: 'Câu hỏi hoặc đáp án không hợp lệ.' });
       return res.status(409).json({ error: 'expired' });
+    }
+
+    if (action === 'leave' && req.method === 'POST') {
+      if (await limited('leave:' + id, 60, 60)) return res.status(429).json({ error: 'Quá nhiều yêu cầu.' });
+      const p = Leave.safeParse(req.body);
+      if (!p.success) return res.status(400).json({ error: 'Dữ liệu không hợp lệ.' });
+      const { data, error } = await sb.rpc('record_focus_leave', { p_attempt: id, p_duration_ms: p.data.durationMs });
+      if (error) throw error;
+      return res.json(data);
     }
 
     if (action === 'submit' && req.method === 'POST') {

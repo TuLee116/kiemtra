@@ -37,6 +37,8 @@ type Info = {
   passingScore: number;
   active: boolean;
   serverNow: string;
+  leaveGraceSeconds?: number;
+  leaveMaxWarnings?: number;
   projects: { id: string; name: string }[];
   hasAttemptCookie?: boolean;
 };
@@ -52,6 +54,7 @@ type St = {
   passingScore?: number;
   totalPoints?: number;
   displayMode?: "paged" | "all";
+  leavePolicy?: { graceSeconds: number; maxWarnings: number; count: number };
   candidate?: {
     fullName: string;
     position: string;
@@ -76,6 +79,19 @@ const formatPoints = (value: number) =>
   new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 2 }).format(value);
 type FlushResult = "saved" | "error" | "expired";
 type SubmitReason = "manual" | "tab_switch" | "deadline" | "admin_close";
+type LeaveReport = {
+  status: string;
+  count: number;
+  graceSeconds: number;
+  maxWarnings: number;
+  violation: boolean;
+};
+/** Absences shorter than this are ignored (focus flicker from browser UI, fullscreen transitions). */
+const MIN_COUNTED_LEAVE_MS = 1_000;
+const leaveRuleText = (graceSeconds = 15, maxWarnings = 3) =>
+  graceSeconds <= 0 || maxWarnings <= 0
+    ? "Nếu rời khỏi trang thi (chuyển tab, mở ứng dụng khác, nghe điện thoại), hệ thống sẽ tự động nộp bài ngay."
+    : `Rời khỏi trang thi (chuyển tab, mở ứng dụng khác, thông báo Zalo/Viber, cuộc gọi) tối đa ${graceSeconds} giây sẽ bị cảnh báo. Quá ${maxWarnings} lần cảnh báo, hoặc rời quá ${graceSeconds} giây, hệ thống sẽ tự động nộp bài.`;
 
 function hasPendingAnswerDraft(attemptId?: string): boolean {
   if (!attemptId) return false;
@@ -375,8 +391,8 @@ function Entry({
       <span className="font-semibold text-red-700">
         Không chuyển sang tab hoặc cửa sổ khác.
       </span>{" "}
-      Bật Không làm phiền trước khi làm kiểm tra. Nếu trang bị ẩn hoặc mất tiêu điểm,
-      hệ thống sẽ tự động nộp bài ngay.
+      Bật Không làm phiền và tắt thông báo Zalo/Viber trước khi làm kiểm tra.{" "}
+      {leaveRuleText(info.leaveGraceSeconds, info.leaveMaxWarnings)}
     </>,
     // <>Khi <span className="font-semibold text-red-700">hết giờ hoặc đến giờ đóng kỳ thi</span>, bài sẽ <span className="font-semibold text-red-700">tự nộp</span>. Câu trắc nghiệm <span className="font-semibold text-red-700">chưa trả lời tính là sai</span>; câu tự luận do giám khảo chấm riêng. Điểm được hiển thị theo cài đặt của quản trị viên.</>,
   ];
@@ -666,7 +682,7 @@ function Entry({
                     clipRule="evenodd"
                   />
                 </svg>
-                Bài sẽ tự động nộp nếu trang bị ẩn hoặc mất tiêu điểm.
+                {leaveRuleText(info.leaveGraceSeconds, info.leaveMaxWarnings)}
               </p>
               <p className="entry-score-note">
                 <span>
@@ -723,6 +739,12 @@ function Exam({
   const [fullscreenNotice, setFullscreenNotice] = useState(fullscreenWarning);
   const [tabSwitchProtectionEnabled, setTabSwitchProtectionEnabled] =
     useState(true);
+  const leaveGraceMs = Math.max(0, st.leavePolicy?.graceSeconds ?? 15) * 1000;
+  const leaveMaxWarnings = Math.max(0, st.leavePolicy?.maxWarnings ?? 3);
+  const [leaveCount, setLeaveCount] = useState(st.leavePolicy?.count ?? 0);
+  const leaveCountRef = useRef(st.leavePolicy?.count ?? 0);
+  const leaveStartedAt = useRef<number | null>(null);
+  const [leaveNotice, setLeaveNotice] = useState<{ seconds: number; count: number } | null>(null);
   const [reviewPdfBusy, setReviewPdfBusy] = useState(false);
   const [reviewPdfError, setReviewPdfError] = useState("");
   const pendingAnswers = useRef(new Map(Object.entries(restoredDraft.pending)));
@@ -880,7 +902,7 @@ function Exam({
       setConfirm(false);
       setMsg(
         reason === "tab_switch"
-          ? "Trang thi đã bị ẩn hoặc mất tiêu điểm. Bài đang được nộp tự động…"
+          ? "Bạn đã rời khỏi trang thi quá thời gian hoặc quá số lần cho phép. Bài đang được nộp tự động…"
           : reason === "admin_close"
             ? "Quản trị viên đang chốt bài. Đang lưu đáp án và nộp bài…"
             : "Đang nộp bài…",
@@ -951,23 +973,67 @@ function Exam({
     };
   }, []);
 
+  /** Report a finished absence; the server decides whether it breaks the leave policy. */
+  const reportLeave = useCallback(
+    async (durationMs: number) => {
+      if (durationMs < MIN_COUNTED_LEAVE_MS || sub.current) return;
+      const localCount = leaveCountRef.current + 1;
+      let violation = localCount > leaveMaxWarnings || durationMs > leaveGraceMs;
+      let count = localCount;
+      try {
+        const r = await api<LeaveReport>("exam/leave", {
+          method: "POST",
+          body: JSON.stringify({ durationMs: Math.round(durationMs) }),
+          keepalive: true,
+          signal: AbortSignal.timeout(6_000),
+        });
+        if (r.status === "in_progress") {
+          count = r.count;
+          violation = r.violation;
+        }
+      } catch {
+        // Offline: fall back to the local count so a network failure cannot bypass the rule.
+      }
+      leaveCountRef.current = Math.max(leaveCountRef.current, count);
+      setLeaveCount(leaveCountRef.current);
+      if (sub.current) return;
+      if (violation) void submitRef.current("tab_switch");
+      else setLeaveNotice({ seconds: Math.max(1, Math.round(durationMs / 1000)), count });
+    },
+    [leaveGraceMs, leaveMaxWarnings],
+  );
+
   useEffect(() => {
+    const isAway = () => document.visibilityState === "hidden" || !document.hasFocus();
+    const checkLeave = () => {
+      if (!tabSwitchProtectionEnabled || sub.current) {
+        leaveStartedAt.current = null;
+        return;
+      }
+      const now = Date.now();
+      if (isAway()) {
+        if (leaveStartedAt.current === null) leaveStartedAt.current = now;
+        else if (now - leaveStartedAt.current > Math.max(leaveGraceMs, MIN_COUNTED_LEAVE_MS)) {
+          const duration = now - leaveStartedAt.current;
+          leaveStartedAt.current = null;
+          void reportLeave(duration);
+        }
+      } else if (leaveStartedAt.current !== null) {
+        const duration = now - leaveStartedAt.current;
+        leaveStartedAt.current = null;
+        void reportLeave(duration);
+      }
+    };
     const t = setInterval(() => {
       const r = remainingMs(deadline, offset.current, Date.now());
       setLeft(r);
       if (r <= 0) {
         if (Date.now() >= nextDeadlineRetry.current) void submit("deadline");
-      } else if (tabSwitchProtectionEnabled && (document.hidden || !document.hasFocus())) {
-        void submit("tab_switch");
-      }
+      } else checkLeave();
     }, 500);
-    const vis = () => {
-      if (tabSwitchProtectionEnabled && document.visibilityState === "hidden")
-        void submit("tab_switch");
-    };
-    const blur = () => {
-      if (tabSwitchProtectionEnabled) void submit("tab_switch");
-    };
+    const vis = () => checkLeave();
+    const blur = () => checkLeave();
+    const focus = () => checkLeave();
     const blockClipboard = (e: Event) => e.preventDefault();
     const blockShortcuts = (e: KeyboardEvent) => {
       const reviewPdfShortcut =
@@ -1015,6 +1081,7 @@ function Exam({
     document.addEventListener("visibilitychange", vis);
     document.addEventListener("fullscreenchange", handleFullscreenChange);
     window.addEventListener("blur", blur);
+    window.addEventListener("focus", focus);
     document.addEventListener("copy", blockClipboard, true);
     document.addEventListener("cut", blockClipboard, true);
     document.addEventListener("paste", blockClipboard, true);
@@ -1027,6 +1094,7 @@ function Exam({
       document.removeEventListener("visibilitychange", vis);
       document.removeEventListener("fullscreenchange", handleFullscreenChange);
       window.removeEventListener("blur", blur);
+      window.removeEventListener("focus", focus);
       document.removeEventListener("copy", blockClipboard, true);
       document.removeEventListener("cut", blockClipboard, true);
       document.removeEventListener("paste", blockClipboard, true);
@@ -1035,7 +1103,7 @@ function Exam({
       document.removeEventListener("dragstart", blockClipboard, true);
       document.removeEventListener("keydown", blockShortcuts, true);
     };
-  }, [deadline, downloadReviewPdf, submit, tabSwitchProtectionEnabled]);
+  }, [deadline, downloadReviewPdf, leaveGraceMs, reportLeave, submit, tabSwitchProtectionEnabled]);
 
   useEffect(() => {
     if (pendingAnswers.current.size) scheduleFlush();
@@ -1152,7 +1220,39 @@ function Exam({
           {msg}
         </p>
       )}
-      {msg.startsWith("Trang thi đã bị ẩn hoặc mất tiêu điểm.") && (
+      {leaveNotice && !sub.current && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="leave-warning-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border-2 border-amber-300 bg-white p-6 text-center shadow-2xl">
+            <p className="mx-auto w-fit rounded-full bg-amber-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-amber-900">
+              Cảnh báo {leaveNotice.count}/{leaveMaxWarnings}
+            </p>
+            <h2 id="leave-warning-title" className="mt-3 text-lg font-bold text-amber-900">
+              Bạn vừa rời khỏi trang thi {leaveNotice.seconds} giây
+            </h2>
+            <p className="mt-2 text-slate-700">
+              {leaveNotice.count >= leaveMaxWarnings
+                ? "Đây là lần cảnh báo cuối cùng. Nếu rời khỏi trang thi thêm một lần nữa, bài sẽ được nộp tự động."
+                : `Còn ${leaveMaxWarnings - leaveNotice.count} lần cảnh báo. Mỗi lần rời không được quá ${Math.round(leaveGraceMs / 1000)} giây; vượt quá sẽ tự động nộp bài.`}
+            </p>
+            <p className="mt-2 text-sm text-slate-500">
+              Hãy bật Không làm phiền và tắt thông báo Zalo/Viber để tránh bị gián đoạn.
+            </p>
+            <button
+              autoFocus
+              onClick={() => setLeaveNotice(null)}
+              className="mt-5 rounded-md bg-[#294075] px-5 py-2 font-semibold text-white transition-colors hover:bg-[#172554] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#294075] focus-visible:ring-offset-2"
+            >
+              Tiếp tục làm bài
+            </button>
+          </div>
+        </div>
+      )}
+      {msg.startsWith("Bạn đã rời khỏi trang thi") && (
         <div
           role="alertdialog"
           aria-modal="true"
@@ -1460,7 +1560,8 @@ function Exam({
             </strong>
             <span>
               {tabSwitchProtectionEnabled
-                ? "Trang bị ẩn hoặc mất tiêu điểm sẽ tự động nộp bài ngay. Hãy bật Không làm phiền."
+                ? leaveRuleText(leaveGraceMs / 1000, leaveMaxWarnings) +
+                  (leaveGraceMs > 0 && leaveMaxWarnings > 0 ? ` Đã cảnh báo: ${leaveCount}/${leaveMaxWarnings} lần.` : "")
                 : "Chuyển tab không tự động nộp bài và có thể thoát toàn màn hình."}
             </span>
           </p>
@@ -1723,7 +1824,7 @@ export default function App() {
                   Bài thi đã được nộp tự động
                 </h2>
                 <p className="mt-2 text-red-800">
-                  Trang thi bị ẩn hoặc mất tiêu điểm nên hệ thống đã tự động nộp bài.
+                  Bạn đã rời khỏi trang thi quá thời gian hoặc quá số lần cho phép nên hệ thống đã tự động nộp bài.
                 </p>
                 <button
                   autoFocus

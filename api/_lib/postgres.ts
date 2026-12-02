@@ -149,6 +149,7 @@ const rpcTypes: Record<string, Record<string, string>> = {
   hit_rate_limit: { p_key: 'text', p_limit: 'int', p_window: 'int' },
   start_attempt: { p_name: 'text', p_email: 'text', p_position: 'text', p_level: 'text', p_main_project: 'text', p_token_hash: 'text' },
   attempt_state: { p_attempt: 'uuid' },
+  record_focus_leave: { p_attempt: 'uuid', p_duration_ms: 'int' },
   save_answers: { p_attempt: 'uuid', p_answers: 'jsonb' },
   save_answer: { p_attempt: 'uuid', p_question: 'uuid', p_options: 'jsonb', p_essay: 'text' },
   finalize_and_get_attempt_state: { p_attempt: 'uuid', p_reason: 'text' },

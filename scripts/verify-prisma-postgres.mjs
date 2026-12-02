@@ -21,7 +21,7 @@ const functions = [
   'save_answers', 'finalize_and_get_attempt_state', 'grade_essay_attempt',
   'authorize_exam_retake', 'reconcile_expired', 'import_questions',
   'import_fixed_forms', 'normalize_exam_participant_name',
-  'replace_participant_email_allowlist_with_names', 'request_admin_submission_batch', 'process_admin_submission_batch',
+  'replace_participant_email_allowlist_with_names', 'request_admin_submission_batch', 'process_admin_submission_batch', 'record_focus_leave',
 ];
 
 class DatabaseReadinessError extends Error {}

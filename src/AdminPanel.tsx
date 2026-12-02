@@ -220,19 +220,19 @@ function SettingsForm({ run }: { run: Run }) {
         )}
       </Card>
 
-      <Card id="cfg-leave" title="Chống rời màn hình khi thi" desc="Áp dụng cho thí sinh bắt đầu hoặc tải lại trang thi sau khi lưu. Rời dưới 1 giây (chớp tắt) không tính.">
+      <Card id="cfg-leave" title="Chống rời màn hình khi thi" desc="Chuyển tab, thu nhỏ trình duyệt, bấm chuột ra ngoài hoặc Alt+Tab luôn bị nộp bài ngay. Hai ô dưới đây chỉ áp dụng khi cửa sổ khác tự bật lên che trang thi (cuộc gọi, thông báo Zalo/Viber) trong lúc chuột vẫn ở trên trang thi.">
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Thời gian cho phép rời màn hình mỗi lần (giây)" hint="0 = rời là nộp bài ngay. Khuyên dùng 15 giây.">
+          <Field label="Thời gian cho phép quay lại mỗi lần (giây)" hint="0 = cửa sổ bật lên cũng nộp bài ngay. Khuyên dùng 15 giây.">
             <input type="number" min={0} max={300} className={inputCls} value={s.leaveGraceSeconds} onChange={(e) => set('leaveGraceSeconds', Math.round(Number(e.target.value)))} />
           </Field>
-          <Field label="Số lần cảnh báo tối đa" hint="Rời màn hình lần tiếp theo sau khi hết số lần này sẽ tự động nộp bài. 0 = không cảnh báo.">
+          <Field label="Số lần cảnh báo tối đa" hint="Lần tiếp theo sau khi hết số lần này sẽ tự động nộp bài. 0 = không cảnh báo.">
             <input type="number" min={0} max={20} className={inputCls} value={s.leaveMaxWarnings} onChange={(e) => set('leaveMaxWarnings', Math.round(Number(e.target.value)))} />
           </Field>
         </div>
         <p className="mt-3 text-sm text-slate-600">
           {s.leaveGraceSeconds <= 0 || s.leaveMaxWarnings <= 0
-            ? 'Hiện tại: thí sinh rời khỏi trang thi là bị nộp bài ngay (chế độ nghiêm ngặt).'
-            : `Hiện tại: rời ≤ ${s.leaveGraceSeconds} giây chỉ bị cảnh báo; lần rời thứ ${s.leaveMaxWarnings + 1} hoặc rời quá ${s.leaveGraceSeconds} giây sẽ tự động nộp bài.`}
+            ? 'Hiện tại: mọi trường hợp mất tiêu điểm, kể cả cửa sổ cuộc gọi tự bật lên, đều nộp bài ngay (chế độ nghiêm ngặt).'
+            : `Hiện tại: cửa sổ cuộc gọi/thông báo bật lên ≤ ${s.leaveGraceSeconds} giây chỉ bị cảnh báo; lần thứ ${s.leaveMaxWarnings + 1} hoặc quá ${s.leaveGraceSeconds} giây sẽ nộp bài. Chuyển tab/bấm ra ngoài/Alt+Tab luôn nộp ngay.`}
         </p>
       </Card>
 

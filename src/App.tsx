@@ -90,8 +90,8 @@ type LeaveReport = {
 const MIN_COUNTED_LEAVE_MS = 1_000;
 const leaveRuleText = (graceSeconds = 15, maxWarnings = 3) =>
   graceSeconds <= 0 || maxWarnings <= 0
-    ? "Nếu rời khỏi trang thi (chuyển tab, mở ứng dụng khác, nghe điện thoại), hệ thống sẽ tự động nộp bài ngay."
-    : `Rời khỏi trang thi (chuyển tab, mở ứng dụng khác, thông báo Zalo/Viber, cuộc gọi) tối đa ${graceSeconds} giây sẽ bị cảnh báo. Quá ${maxWarnings} lần cảnh báo, hoặc rời quá ${graceSeconds} giây, hệ thống sẽ tự động nộp bài.`;
+    ? "Chuyển tab, thu nhỏ trình duyệt, bấm ra ngoài trang thi, dùng Alt+Tab hoặc để cửa sổ khác bật lên che trang thi đều bị tự động nộp bài ngay."
+    : `Chuyển tab, thu nhỏ trình duyệt, bấm ra ngoài trang thi hoặc dùng Alt+Tab sẽ bị tự động nộp bài ngay. Nếu cửa sổ cuộc gọi/thông báo (Zalo, Viber…) tự bật lên, bạn được cảnh báo và có tối đa ${graceSeconds} giây để quay lại; quá ${maxWarnings} lần sẽ tự động nộp bài.`;
 
 function hasPendingAnswerDraft(attemptId?: string): boolean {
   if (!attemptId) return false;
@@ -391,7 +391,7 @@ function Entry({
       <span className="font-semibold text-red-700">
         Không chuyển sang tab hoặc cửa sổ khác.
       </span>{" "}
-      Bật Không làm phiền và tắt thông báo Zalo/Viber trước khi làm kiểm tra.{" "}
+      Chỉ làm bài trên máy tính. Thoát Zalo/Viber và bật Không làm phiền trước khi làm kiểm tra.{" "}
       {leaveRuleText(info.leaveGraceSeconds, info.leaveMaxWarnings)}
     </>,
     // <>Khi <span className="font-semibold text-red-700">hết giờ hoặc đến giờ đóng kỳ thi</span>, bài sẽ <span className="font-semibold text-red-700">tự nộp</span>. Câu trắc nghiệm <span className="font-semibold text-red-700">chưa trả lời tính là sai</span>; câu tự luận do giám khảo chấm riêng. Điểm được hiển thị theo cài đặt của quản trị viên.</>,
@@ -744,6 +744,9 @@ function Exam({
   const [leaveCount, setLeaveCount] = useState(st.leavePolicy?.count ?? 0);
   const leaveCountRef = useRef(st.leavePolicy?.count ?? 0);
   const leaveStartedAt = useRef<number | null>(null);
+  /** Whether the mouse pointer is inside the page; leaving it before focus is lost means "clicked outside". */
+  const pointerInside = useRef(true);
+  const lastSwitchKeyAt = useRef(0);
   const [leaveNotice, setLeaveNotice] = useState<{ seconds: number; count: number } | null>(null);
   const [reviewPdfBusy, setReviewPdfBusy] = useState(false);
   const [reviewPdfError, setReviewPdfError] = useState("");
@@ -902,7 +905,7 @@ function Exam({
       setConfirm(false);
       setMsg(
         reason === "tab_switch"
-          ? "Bạn đã rời khỏi trang thi quá thời gian hoặc quá số lần cho phép. Bài đang được nộp tự động…"
+          ? "Bạn đã rời khỏi trang thi (chuyển tab, bấm ra ngoài hoặc quá thời gian/số lần cho phép). Bài đang được nộp tự động…"
           : reason === "admin_close"
             ? "Quản trị viên đang chốt bài. Đang lưu đáp án và nộp bài…"
             : "Đang nộp bài…",
@@ -1004,16 +1007,53 @@ function Exam({
   );
 
   useEffect(() => {
-    const isAway = () => document.visibilityState === "hidden" || !document.hasFocus();
+    const root = document.documentElement;
+    const onPointerLeave = () => { pointerInside.current = false; };
+    const onPointerInside = () => { pointerInside.current = true; };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Alt" || e.key === "Meta" || e.key === "OS" || e.altKey || e.metaKey)
+        lastSwitchKeyAt.current = Date.now();
+    };
+    root.addEventListener("mouseleave", onPointerLeave);
+    root.addEventListener("mouseenter", onPointerInside);
+    root.addEventListener("mousemove", onPointerInside, { passive: true });
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      root.removeEventListener("mouseleave", onPointerLeave);
+      root.removeEventListener("mouseenter", onPointerInside);
+      root.removeEventListener("mousemove", onPointerInside);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, []);
+
+  useEffect(() => {
+    /**
+     * Computer-only policy:
+     * - page hidden (tab switch, minimise), clicking outside (pointer left the page first) or Alt/Win
+     *   switching -> submit immediately;
+     * - focus taken while the pointer is still on the page and no switch key was pressed (a call or
+     *   notification window popping up, e.g. Zalo/Viber) -> warning, limited by grace seconds and count.
+     */
     const checkLeave = () => {
       if (!tabSwitchProtectionEnabled || sub.current) {
         leaveStartedAt.current = null;
         return;
       }
       const now = Date.now();
-      if (isAway()) {
-        if (leaveStartedAt.current === null) leaveStartedAt.current = now;
-        else if (now - leaveStartedAt.current > Math.max(leaveGraceMs, MIN_COUNTED_LEAVE_MS)) {
+      if (document.visibilityState === "hidden") {
+        leaveStartedAt.current = null;
+        void submitRef.current("tab_switch");
+        return;
+      }
+      if (!document.hasFocus()) {
+        if (leaveStartedAt.current === null) {
+          const userSwitched = !pointerInside.current || now - lastSwitchKeyAt.current < 1_500;
+          if (userSwitched || leaveGraceMs <= 0 || leaveMaxWarnings <= 0) {
+            void submitRef.current("tab_switch");
+            return;
+          }
+          leaveStartedAt.current = now;
+        } else if (now - leaveStartedAt.current > Math.max(leaveGraceMs, MIN_COUNTED_LEAVE_MS)) {
           const duration = now - leaveStartedAt.current;
           leaveStartedAt.current = null;
           void reportLeave(duration);
@@ -1103,7 +1143,7 @@ function Exam({
       document.removeEventListener("dragstart", blockClipboard, true);
       document.removeEventListener("keydown", blockShortcuts, true);
     };
-  }, [deadline, downloadReviewPdf, leaveGraceMs, reportLeave, submit, tabSwitchProtectionEnabled]);
+  }, [deadline, downloadReviewPdf, leaveGraceMs, leaveMaxWarnings, reportLeave, submit, tabSwitchProtectionEnabled]);
 
   useEffect(() => {
     if (pendingAnswers.current.size) scheduleFlush();
@@ -1232,15 +1272,15 @@ function Exam({
               Cảnh báo {leaveNotice.count}/{leaveMaxWarnings}
             </p>
             <h2 id="leave-warning-title" className="mt-3 text-lg font-bold text-amber-900">
-              Bạn vừa rời khỏi trang thi {leaveNotice.seconds} giây
+              Một cửa sổ khác vừa che trang thi {leaveNotice.seconds} giây
             </h2>
             <p className="mt-2 text-slate-700">
               {leaveNotice.count >= leaveMaxWarnings
-                ? "Đây là lần cảnh báo cuối cùng. Nếu rời khỏi trang thi thêm một lần nữa, bài sẽ được nộp tự động."
-                : `Còn ${leaveMaxWarnings - leaveNotice.count} lần cảnh báo. Mỗi lần rời không được quá ${Math.round(leaveGraceMs / 1000)} giây; vượt quá sẽ tự động nộp bài.`}
+                ? "Đây là lần cảnh báo cuối cùng. Nếu trang thi bị che hoặc mất tiêu điểm thêm một lần nữa, bài sẽ được nộp tự động."
+                : `Còn ${leaveMaxWarnings - leaveNotice.count} lần cảnh báo. Mỗi lần phải quay lại trang thi trong ${Math.round(leaveGraceMs / 1000)} giây; vượt quá sẽ tự động nộp bài.`}
             </p>
             <p className="mt-2 text-sm text-slate-500">
-              Hãy bật Không làm phiền và tắt thông báo Zalo/Viber để tránh bị gián đoạn.
+              Lưu ý: chuyển tab, bấm ra ngoài hoặc Alt+Tab sẽ bị nộp bài ngay. Hãy tắt Zalo/Viber trên máy tính để tránh bị gián đoạn.
             </p>
             <button
               autoFocus
@@ -1824,7 +1864,7 @@ export default function App() {
                   Bài thi đã được nộp tự động
                 </h2>
                 <p className="mt-2 text-red-800">
-                  Bạn đã rời khỏi trang thi quá thời gian hoặc quá số lần cho phép nên hệ thống đã tự động nộp bài.
+                  Bạn đã rời khỏi trang thi (chuyển tab, bấm ra ngoài hoặc quá thời gian/số lần cho phép) nên hệ thống đã tự động nộp bài.
                 </p>
                 <button
                   autoFocus
